@@ -25,7 +25,7 @@ cluster_admin_principal_arns = ["arn:aws:iam::413816840261:user/admin-cli"]
 # que staging (2º NAT, standby dos 3 RDS e a réplica do Redis).
 single_nat_gateway       = false
 node_min_size            = 2
-node_desired_size        = 2
+node_desired_size        = 3 # Fase 4: +1 nó para a stack de observabilidade
 db_multi_az              = true
 redis_num_cache_clusters = 2
 

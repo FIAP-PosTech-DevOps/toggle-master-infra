@@ -8,4 +8,5 @@ nav:
   - Terraform: terraform.md
   - Fluxo geral: fluxo-geral.md
   - CI/CD e GitOps: ci-cd.md
+  - Observabilidade (Fase 4): fase4-observabilidade.md
   - Laboratório Backstage: backstage-lab.md

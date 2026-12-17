@@ -12,7 +12,43 @@
 # quebrar só na primeira requisição. A mensagem aponta para o script que
 # resolve — inclusive para quem rodar `docker compose` antes de ter .env.
 
+# --- OpenTelemetry (Fase 4) ---
+# Mesmas variáveis OTEL_* dos Deployments do cluster, apontando para um
+# Collector local que manda os traces para o Jaeger (http://localhost:16686).
+# No cluster o destino é o New Relic; aqui não é preciso conta nenhuma.
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=togglemaster,deployment.environment.name=local
+
+x-otel-python-env: &otel-python-env
+  <<: *otel-env
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_METRICS_EXPORTER: otlp
+  OTEL_LOGS_EXPORTER: none
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  OTEL_PYTHON_FLASK_EXCLUDED_URLS: health
+  OTEL_PYTHON_LOG_CORRELATION: "true"
+  OTEL_PYTHON_LOG_FORMAT: "%(asctime)s %(levelname)s [%(name)s] trace_id=%(otelTraceID)s span_id=%(otelSpanID)s - %(message)s"
+
 services:
+  # --- OBSERVABILIDADE LOCAL ---
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    container_name: otel-collector
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./observability/otel-collector-local.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4318:4318"
+    depends_on:
+      - jaeger
+
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    container_name: jaeger
+    ports:
+      - "16686:16686" # UI
   # --- BANCOS DE DADOS RELACIONAIS (POSTGRESQL) ---
   postgres-auth:
     image: postgres:15-alpine
@@ -108,6 +144,8 @@ services:
     ports:
       - "8001:8001"
     environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: auth-service
       PORT: "8001"
       DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?rode ./local-bootstrap.sh}@postgres-auth:5432/auth_db?sslmode=disable"
       # Protege o endpoint /admin/keys, que CRIA credenciais de serviço.
@@ -126,6 +164,8 @@ services:
     ports:
       - "8002:8002"
     environment:
+      <<: *otel-python-env
+      OTEL_SERVICE_NAME: flag-service
       PORT: "8002"
       DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?rode ./local-bootstrap.sh}@postgres-flag:5432/flags_db"
       AUTH_SERVICE_URL: "http://auth-service:8001"
@@ -142,6 +182,8 @@ services:
     ports:
       - "8003:8003"
     environment:
+      <<: *otel-python-env
+      OTEL_SERVICE_NAME: targeting-service
       PORT: "8003"
       DATABASE_URL: "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?rode ./local-bootstrap.sh}@postgres-targeting:5432/targeting_db"
       AUTH_SERVICE_URL: "http://auth-service:8001"
@@ -158,6 +200,8 @@ services:
     ports:
       - "8004:8004"
     environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: evaluation-service
       PORT: "8004"
       REDIS_URL: "redis://redis:6379"
       FLAG_SERVICE_URL: "http://flag-service:8002"
@@ -192,6 +236,8 @@ services:
     ports:
       - "8005:8005"
     environment:
+      <<: *otel-python-env
+      OTEL_SERVICE_NAME: analytics-service
       PORT: "8005"
       AWS_SQS_URL: "http://localstack:4566/000000000000/togglemaster-queue"
       AWS_DYNAMODB_TABLE: "ToggleMasterAnalytics"

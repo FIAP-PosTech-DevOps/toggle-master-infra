@@ -13,6 +13,7 @@ Infraestrutura do ToggleMaster, uma plataforma de feature flags composta por 5 m
 | Manifestos das aplicações (Kustomize) e o que o ArgoCD lê | [`toggle-master-gitops`](https://github.com/FIAP-PosTech-DevOps/toggle-master-gitops) |
 | Diagrama da Fase 3 (CI/CD, GitOps, ambientes) | [`docs/fase3-cicd-gitops.drawio`](docs/fase3-cicd-gitops.drawio) |
 | Fluxo funcional entre os serviços | [`docs/fluxo-geral.md`](docs/fluxo-geral.md) |
+| **Fase 4:** observabilidade (OpenTelemetry, Prometheus, Loki, Grafana, New Relic), alertas e self-healing | [`docs/fase4-observabilidade.md`](docs/fase4-observabilidade.md) |
 
 ## Índice
 
@@ -398,6 +399,8 @@ docker compose up -d
 | postgres-targeting | 5433 |
 | redis | 6379 |
 | localstack | 4566 |
+| otel-collector (OTLP/HTTP) | 4318 |
+| jaeger (UI dos traces locais) | 16686 |
 
 ### 3.4 Testar
 

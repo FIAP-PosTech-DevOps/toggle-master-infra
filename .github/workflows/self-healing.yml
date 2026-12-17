@@ -1,0 +1,204 @@
+# Self-healing (Fase 4): remediação automática disparada por alerta.
+#
+#   Grafana (regra com self_healing=enabled)
+#     -> contact point "self-healing" (webhook)
+#     -> POST /repos/FIAP-PosTech-DevOps/toggle-master-infra/dispatches
+#        {"event_type": "self-healing", "client_payload": {...}}
+#     -> este workflow
+#     -> kubectl rollout restart deployment/<serviço>
+#
+# Também pode ser rodado à mão (Run workflow), para testar sem esperar alerta.
+#
+# Proteções (o payload vem de fora: é tratado como entrada não confiável):
+#   - nada do payload entra direto num `run:`; vai por variável de ambiente
+#     e passa por validação (lista fechada de serviços, ambientes e ações);
+#   - só age em alerta "firing" (o webhook nem envia o "resolved");
+#   - cooldown de 10 min por Deployment: se já reiniciou há pouco, não
+#     reinicia de novo (evita laço de restarts) e deixa para o plantão;
+#   - uma execução por vez para o mesmo Deployment (concurrency);
+#   - credencial temporária via OIDC (role togglemaster-gha-self-healing), que
+#     no cluster só pode get/patch no Deployment do serviço.
+#
+# Configuração no GitHub (uma vez):
+#   - Environment "self-healing" SEM revisores obrigatórios (a automação não
+#     pode esperar alguém aprovar de madrugada);
+#   - variável de repositório AWS_ACCOUNT_ID (já existe, usada pelo terraform.yml);
+#   - opcional: secret SLACK_WEBHOOK_URL no Environment, para o relatório
+#     do que foi feito chegar ao mesmo canal do alerta.
+name: self-healing
+
+on:
+  repository_dispatch:
+    types: [self-healing]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente
+        type: choice
+        options: [develop, staging, production]
+        default: develop
+      deployment:
+        description: Deployment a reiniciar
+        type: choice
+        options: [auth-service, flag-service, targeting-service, evaluation-service, analytics-service]
+        default: auth-service
+
+permissions: {}
+
+concurrency:
+  group: self-healing-${{ github.event.client_payload.environment || inputs.environment }}-${{ github.event.client_payload.deployment || inputs.deployment }}
+  cancel-in-progress: false
+
+jobs:
+  remediate:
+    name: rollout restart
+    runs-on: ubuntu-latest
+    environment: self-healing
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write  # OIDC com a AWS
+    env:
+      # Entradas: do alerta (repository_dispatch) ou do formulário (workflow_dispatch).
+      IN_STATUS: ${{ github.event.client_payload.status || 'firing' }}
+      IN_ALERT: ${{ github.event.client_payload.alertname || 'execução manual' }}
+      IN_ENV: ${{ github.event.client_payload.environment || inputs.environment }}
+      IN_NAMESPACE: ${{ github.event.client_payload.namespace || inputs.deployment }}
+      IN_DEPLOYMENT: ${{ github.event.client_payload.deployment || inputs.deployment }}
+      IN_ACTION: ${{ github.event.client_payload.action || 'rollout-restart' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      COOLDOWN_SECONDS: "600"
+    steps:
+      - name: 1. Validar o pedido
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Alerta: $IN_ALERT"
+          echo "Status: $IN_STATUS | Ambiente: $IN_ENV | Alvo: $IN_NAMESPACE/$IN_DEPLOYMENT | Ação: $IN_ACTION"
+
+          skip() { echo "skip=true" >> "$GITHUB_OUTPUT"; echo "reason=$1" >> "$GITHUB_OUTPUT"; echo "::notice::$1"; exit 0; }
+
+          [[ "$IN_STATUS" == "firing" ]] || skip "alerta com status '$IN_STATUS': nada a fazer"
+          [[ "$IN_ACTION" == "rollout-restart" ]] || { echo "::error::ação não suportada: $IN_ACTION"; exit 1; }
+
+          case "$IN_DEPLOYMENT" in
+            auth-service|flag-service|targeting-service|evaluation-service|analytics-service) ;;
+            *) echo "::error::deployment fora da lista permitida: $IN_DEPLOYMENT"; exit 1 ;;
+          esac
+          # Cada serviço vive no namespace de mesmo nome.
+          [[ "$IN_NAMESPACE" == "$IN_DEPLOYMENT" ]] || { echo "::error::namespace '$IN_NAMESPACE' não corresponde ao deployment"; exit 1; }
+
+          case "$IN_ENV" in
+            develop)            region=us-east-2 ;;
+            staging|production) region=us-east-1 ;;
+            *) echo "::error::ambiente inválido: $IN_ENV"; exit 1 ;;
+          esac
+          {
+            echo "skip=false"
+            echo "region=$region"
+            echo "cluster=togglemaster-${IN_ENV}-cluster"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 2. Credenciais AWS (OIDC)
+        if: steps.check.outputs.skip == 'false'
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/togglemaster-gha-self-healing
+          aws-region: ${{ steps.check.outputs.region }}
+          role-session-name: self-healing-${{ github.run_id }}
+
+      - name: 3. kubeconfig do cluster
+        if: steps.check.outputs.skip == 'false'
+        shell: bash
+        env:
+          REGION: ${{ steps.check.outputs.region }}
+          CLUSTER: ${{ steps.check.outputs.cluster }}
+        run: aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER"
+
+      - name: 4. Cooldown (evita laço de restarts)
+        if: steps.check.outputs.skip == 'false'
+        id: cooldown
+        shell: bash
+        run: |
+          set -euo pipefail
+          last="$(kubectl -n "$IN_NAMESPACE" get deployment "$IN_DEPLOYMENT" \
+            -o jsonpath='{.spec.template.metadata.annotations.kubectl\.kubernetes\.io/restartedAt}')"
+          if [[ -n "$last" ]]; then
+            age=$(( $(date -u +%s) - $(date -u -d "$last" +%s) ))
+            echo "Último restart: $last (há ${age}s)"
+            if (( age < COOLDOWN_SECONDS )); then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "::warning::$IN_DEPLOYMENT foi reiniciado há ${age}s. Sem novo restart: o problema não é resolvido por restart e fica com o plantão (PagerDuty)."
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: 5. Estado antes
+        if: steps.check.outputs.skip == 'false' && steps.cooldown.outputs.skip == 'false'
+        shell: bash
+        run: |
+          kubectl -n "$IN_NAMESPACE" get deployment "$IN_DEPLOYMENT" -o wide
+          kubectl -n "$IN_NAMESPACE" get pods -l "app=$IN_DEPLOYMENT" -o wide
+
+      - name: 6. kubectl rollout restart
+        if: steps.check.outputs.skip == 'false' && steps.cooldown.outputs.skip == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Registro de auditoria no próprio objeto: quem reiniciou e por quê.
+          kubectl -n "$IN_NAMESPACE" annotate deployment "$IN_DEPLOYMENT" --overwrite \
+            "kubernetes.io/change-cause=self-healing: ${IN_ALERT} (${RUN_URL})"
+          kubectl -n "$IN_NAMESPACE" rollout restart deployment "$IN_DEPLOYMENT"
+
+      - name: 7. Aguardar os pods novos
+        if: steps.check.outputs.skip == 'false' && steps.cooldown.outputs.skip == 'false'
+        id: rollout
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl -n "$IN_NAMESPACE" rollout status deployment "$IN_DEPLOYMENT" --timeout=180s
+          kubectl -n "$IN_NAMESPACE" get pods -l "app=$IN_DEPLOYMENT" -o wide
+
+      - name: 8. Resumo
+        if: always()
+        shell: bash
+        env:
+          CHECK_SKIP: ${{ steps.check.outputs.skip }}
+          CHECK_REASON: ${{ steps.check.outputs.reason }}
+          COOLDOWN_SKIP: ${{ steps.cooldown.outputs.skip }}
+          ROLLOUT: ${{ steps.rollout.outcome }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          if [[ "$CHECK_SKIP" == "true" ]]; then
+            result="⏭️ Ignorado: $CHECK_REASON"
+          elif [[ "$COOLDOWN_SKIP" == "true" ]]; then
+            result="⚠️ Não reiniciado: restart recente (cooldown). Escalado para o plantão."
+          elif [[ "$ROLLOUT" == "success" ]]; then
+            result="✅ \`kubectl rollout restart deployment/$IN_DEPLOYMENT\` concluído: pods novos prontos."
+          else
+            result="❌ O rollout não terminou com sucesso. Intervenção humana necessária."
+          fi
+
+          {
+            echo "## Self-healing"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Alerta | $IN_ALERT |"
+            echo "| Ambiente | $IN_ENV |"
+            echo "| Alvo | \`$IN_NAMESPACE/$IN_DEPLOYMENT\` |"
+            echo "| Resultado | $result |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # ChatOps: o resultado da automação no mesmo canal do alerta.
+          if [[ -n "$SLACK_WEBHOOK_URL" ]]; then
+            jq -n --arg t "🤖 *Self-healing* — ${IN_ALERT} (${IN_ENV})
+          ${result}
+          Execução: ${RUN_URL}" '{text: $t}' \
+              | curl -sS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL" >/dev/null \
+              || echo "::warning::não foi possível avisar no Slack"
+          fi
+
+          [[ "$ROLLOUT" != "failure" ]]

@@ -21,5 +21,7 @@ cluster_admin_principal_arns = ["arn:aws:iam::413816840261:user/admin-cli"]
 # cluster_endpoint_public_access_cidrs = ["203.0.113.10/32"]
 
 # Ambiente de desenvolvimento: o mínimo que roda a demo.
-node_desired_size   = 2
+# Fase 4: 3 nós. A stack de observabilidade (Prometheus, Loki, Grafana,
+# OTel Collector) soma ~1,5 GiB de requests aos 2 nós já cheios.
+node_desired_size   = 3
 deletion_protection = false

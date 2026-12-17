@@ -26,6 +26,16 @@ locals {
   # AmazonEKSViewPolicy dá get/list/watch nos objetos comuns (sem Secrets).
   # O grupo backstage-viewers recebe, no cluster-addons, só o port-forward
   # para a API do ArgoCD e a leitura da senha inicial dele.
+  # Self-healing (Fase 4): sem nenhuma policy de acesso do EKS. A role só
+  # entra no grupo "togglemaster:self-healing"; os Roles do RBAC em cada
+  # namespace de serviço (repositório GitOps) dizem o que o grupo pode fazer.
+  self_healing_access_entries = {
+    for arn in var.cluster_self_healing_principal_arns : arn => {
+      principal_arn     = arn
+      kubernetes_groups = ["togglemaster:self-healing"]
+    }
+  }
+
   viewer_access_entries = {
     for arn in var.cluster_viewer_principal_arns : arn => {
       principal_arn     = arn
@@ -77,7 +87,7 @@ module "eks" {
   # execução e o módulo recriaria o access entry toda vez.
   authentication_mode                      = "API_AND_CONFIG_MAP"
   enable_cluster_creator_admin_permissions = false
-  access_entries                           = merge(local.admin_access_entries, local.viewer_access_entries)
+  access_entries                           = merge(local.admin_access_entries, local.viewer_access_entries, local.self_healing_access_entries)
 
   # Cria o provedor OIDC do cluster no IAM — é o que torna o IRSA possível.
   enable_irsa = true

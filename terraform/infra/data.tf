@@ -7,3 +7,9 @@ data "aws_caller_identity" "current" {}
 data "aws_iam_roles" "backstage" {
   name_regex = "^${var.project_name}-backstage$"
 }
+
+# Role do self-healing (stack global, Fase 4). Mesmo padrão da do Backstage:
+# lista vazia se o global ainda não foi aplicado com ela.
+data "aws_iam_roles" "self_healing" {
+  name_regex = "^${var.project_name}-gha-self-healing$"
+}

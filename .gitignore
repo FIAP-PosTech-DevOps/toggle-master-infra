@@ -1,6 +1,8 @@
 # Credenciais do ambiente local. O .env.example, sim, é versionado.
 .env
 .env.local
+# Chaves da stack de observabilidade (Fase 4). O .example é versionado.
+observability.env
 
 # Artefatos de instalação de ferramentas
 awscliv2.zip

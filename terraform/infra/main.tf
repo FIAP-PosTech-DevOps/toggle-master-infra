@@ -38,6 +38,11 @@ module "eks" {
   # global). Sem a role, a lista fica vazia e nada muda no cluster.
   cluster_viewer_principal_arns = sort(tolist(data.aws_iam_roles.backstage.arns))
 
+  # Remediação automática (Fase 4): só entra no grupo Kubernetes
+  # "togglemaster:self-healing"; o que o grupo pode fazer está nos Roles do
+  # repositório GitOps.
+  cluster_self_healing_principal_arns = sort(tolist(data.aws_iam_roles.self_healing.arns))
+
   node_instance_types = var.node_instance_types
   node_capacity_type  = var.node_capacity_type
   node_min_size       = var.node_min_size

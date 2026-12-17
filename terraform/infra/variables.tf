@@ -145,7 +145,7 @@ variable "node_min_size" {
 }
 
 variable "node_desired_size" {
-  description = "2 nós absorvem o pico do HPA + KEDA + ArgoCD + OpenBao deste projeto."
+  description = "2 nós absorvem o pico do HPA + KEDA + ArgoCD + OpenBao. Os 3 ambientes usam 3 desde a Fase 4 (stack de observabilidade); ver envs/*.tfvars."
   type        = number
   default     = 2
 }

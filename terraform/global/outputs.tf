@@ -17,6 +17,7 @@ output "github_actions_role_arns" {
     ecr_push        = aws_iam_role.gha_ecr_push.arn
     terraform_plan  = aws_iam_role.gha_terraform_plan.arn
     terraform_apply = aws_iam_role.gha_terraform_apply.arn
+    self_healing    = aws_iam_role.gha_self_healing.arn
   }
 }
 

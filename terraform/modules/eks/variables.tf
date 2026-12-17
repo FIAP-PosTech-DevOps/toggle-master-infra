@@ -43,6 +43,12 @@ variable "cluster_viewer_principal_arns" {
   default     = []
 }
 
+variable "cluster_self_healing_principal_arns" {
+  description = "ARNs (roles IAM) da automação de self-healing. Entram só no grupo Kubernetes togglemaster:self-healing, sem policy de acesso do EKS."
+  type        = list(string)
+  default     = []
+}
+
 variable "node_instance_types" {
   type = list(string)
 }

@@ -24,6 +24,10 @@
 #   gha-terraform-plan   repo de infra, qualquer branch/PR, somente leitura
 #   gha-terraform-apply  repo de infra, só via GitHub Environment (com
 #                        aprovação configurável no GitHub), admin
+#   gha-self-healing     repo de infra, só o job do Environment
+#                        "self-healing" (Fase 4): descreve o cluster; o que
+#                        ele pode fazer DENTRO do cluster é um Role por
+#                        namespace no repositório GitOps (rollout restart)
 # -----------------------------------------------------------------------------
 
 data "aws_caller_identity" "current" {}
@@ -65,6 +69,10 @@ locals {
 
   # Qualquer branch, tag ou PR do repositório de infra (role somente leitura).
   plan_subject = "${local.repo_subject[var.infra_repository]}:*"
+
+  # Só o job de remediação (workflow self-healing.yml, environment
+  # "self-healing"), disparado pelo alerta do Grafana via repository_dispatch.
+  self_healing_subject = "${local.repo_subject[var.infra_repository]}:environment:${var.self_healing_environment}"
 }
 
 resource "aws_iam_openid_connect_provider" "github" {
@@ -257,4 +265,61 @@ resource "aws_iam_role_policy_attachment" "gha_terraform_apply_admin" {
   #checkov:skip=CKV_AWS_274:apply cria IAM/VPC/EKS/RDS; protecao esta na trust (so GitHub Environments do repo de infra)
   role       = aws_iam_role.gha_terraform_apply.name
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+}
+
+# --- Role: self-healing (Fase 4) ---------------------------------------------
+# Usada pelo workflow .github/workflows/self-healing.yml quando um alerta do
+# Grafana pede remediação automática (kubectl rollout restart).
+#
+# Na AWS ela só pode DESCREVER os clusters do projeto (o necessário para o
+# `aws eks update-kubeconfig`). A permissão no Kubernetes vem de outro lugar:
+# a Access Entry do EKS (stack infra) coloca a role no grupo
+# "togglemaster:self-healing", e cada namespace de serviço tem um Role que dá
+# a esse grupo só get/patch no próprio Deployment (repositório GitOps,
+# apps/<serviço>/base/rbac-self-healing.yaml). Sem cluster-admin.
+
+data "aws_iam_policy_document" "trust_self_healing" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_host}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_host}:sub"
+      values   = [local.self_healing_subject]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "self_healing" {
+  statement {
+    sid       = "DescribeProjectClusters"
+    effect    = "Allow"
+    actions   = ["eks:DescribeCluster"]
+    resources = ["arn:aws:eks:*:${local.account_id}:cluster/${var.project_name}-*-cluster"]
+  }
+}
+
+resource "aws_iam_role" "gha_self_healing" {
+  name                 = "${var.project_name}-gha-self-healing"
+  description          = "GitHub Actions: remediacao automatica (rollout restart) disparada por alerta"
+  assume_role_policy   = data.aws_iam_policy_document.trust_self_healing.json
+  max_session_duration = 3600
+}
+
+resource "aws_iam_role_policy" "gha_self_healing" {
+  name   = "eks-describe"
+  role   = aws_iam_role.gha_self_healing.id
+  policy = data.aws_iam_policy_document.self_healing.json
 }

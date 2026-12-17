@@ -108,6 +108,17 @@ variable "deploy_environments" {
 
 # --- Backstage (laboratório) -------------------------------------------------
 
+variable "self_healing_environment" {
+  description = <<-EOT
+    GitHub Environment do repositório de infra cujo job assume a role de
+    self-healing (Fase 4). SEM regra de aprovação: a remediação precisa rodar
+    sozinha, de madrugada, sem ninguém clicar. O que a protege é o escopo
+    mínimo da role e do RBAC no cluster.
+  EOT
+  type        = string
+  default     = "self-healing"
+}
+
 variable "backstage_repository" {
   description = "Repositório do app Backstage. A esteira dele publica a imagem em togglemaster/backstage."
   type        = string

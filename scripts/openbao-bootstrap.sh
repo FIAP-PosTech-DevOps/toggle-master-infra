@@ -16,6 +16,17 @@
 #        secret/togglemaster/flag-service        DATABASE_URL
 #        secret/togglemaster/targeting-service   DATABASE_URL
 #        secret/togglemaster/evaluation-service  SERVICE_API_KEY, REDIS_URL
+#   5. Grava os segredos da stack de observabilidade (Fase 4):
+#        secret/togglemaster/observability/newrelic       NEW_RELIC_LICENSE_KEY
+#        secret/togglemaster/observability/grafana-admin  admin-user, admin-password
+#        secret/togglemaster/observability/alerting       PAGERDUTY_INTEGRATION_KEY,
+#                                                         SLACK_WEBHOOK_URL,
+#                                                         GITHUB_DISPATCH_TOKEN
+#      Os valores vêm de variáveis de ambiente com esses mesmos nomes (ver
+#      observability.env.example). Variável ausente = mantém o valor que já
+#      está no OpenBao; se ainda não houver nenhum, grava um marcador
+#      "nao-configurado" para a stack subir mesmo assim (só aquela integração
+#      fica sem funcionar). A senha do admin do Grafana é gerada uma vez.
 #
 # REDIS_URL não é segredo, mas o endpoint do ElastiCache muda a cada vez que
 # o ambiente é recriado; guardá-lo aqui evita editar o repositório GitOps a
@@ -27,6 +38,10 @@
 #
 # Uso:
 #   ./scripts/openbao-bootstrap.sh <develop|staging|production> [--rotate-app-keys]
+#
+#   Com as chaves da observabilidade:
+#     set -a; source observability.env; set +a
+#     ./scripts/openbao-bootstrap.sh develop
 #
 #   --rotate-app-keys  gera MASTER_KEY e SERVICE_API_KEY novas
 #
@@ -245,13 +260,65 @@ kv_put evaluation-service "$(jq -n --arg k "$SERVICE_API_KEY" --arg r "$REDIS_UR
   '{SERVICE_API_KEY: $k, REDIS_URL: $r}')"
 info "evaluation-service SERVICE_API_KEY, REDIS_URL"
 
-unset MASTER_KEY SERVICE_API_KEY BAO_TOKEN_VALUE
+# --- 5. Observabilidade (Fase 4) --------------------------------------------
+log "Gravando segredos de observabilidade em $KV_PREFIX/observability/"
+
+PLACEHOLDER="nao-configurado"
+
+# Valor da variável de ambiente; senão o que já está no OpenBao; senão o marcador.
+obs_value() {
+  local var="$1" path="$2" current
+  if [[ -n "${!var:-}" ]]; then
+    printf '%s' "${!var}"
+    return
+  fi
+  current="$(kv_field "$path" "$var")"
+  printf '%s' "${current:-$PLACEHOLDER}"
+}
+
+obs_report() {
+  local name="$1" value="$2"
+  if [[ "$value" == "$PLACEHOLDER" ]]; then
+    info "$name: NÃO configurada (marcador gravado)"
+  else
+    info "$name: ok"
+  fi
+}
+
+NR_KEY="$(obs_value NEW_RELIC_LICENSE_KEY observability/newrelic)"
+kv_put observability/newrelic "$(jq -n --arg k "$NR_KEY" '{NEW_RELIC_LICENSE_KEY: $k}')"
+obs_report NEW_RELIC_LICENSE_KEY "$NR_KEY"
+
+GRAFANA_PASSWORD="$(kv_field observability/grafana-admin admin-password)"
+if [[ -z "$GRAFANA_PASSWORD" ]]; then
+  GRAFANA_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=')"
+  info "senha do admin do Grafana gerada"
+else
+  info "senha do admin do Grafana preservada"
+fi
+kv_put observability/grafana-admin "$(jq -n --arg p "$GRAFANA_PASSWORD" \
+  '{"admin-user": "admin", "admin-password": $p}')"
+
+PD_KEY="$(obs_value PAGERDUTY_INTEGRATION_KEY observability/alerting)"
+SLACK_URL="$(obs_value SLACK_WEBHOOK_URL observability/alerting)"
+GH_TOKEN="$(obs_value GITHUB_DISPATCH_TOKEN observability/alerting)"
+kv_put observability/alerting "$(jq -n --arg pd "$PD_KEY" --arg sl "$SLACK_URL" --arg gh "$GH_TOKEN" \
+  '{PAGERDUTY_INTEGRATION_KEY: $pd, SLACK_WEBHOOK_URL: $sl, GITHUB_DISPATCH_TOKEN: $gh}')"
+obs_report PAGERDUTY_INTEGRATION_KEY "$PD_KEY"
+obs_report SLACK_WEBHOOK_URL "$SLACK_URL"
+obs_report GITHUB_DISPATCH_TOKEN "$GH_TOKEN"
+
+unset MASTER_KEY SERVICE_API_KEY BAO_TOKEN_VALUE NR_KEY GRAFANA_PASSWORD PD_KEY SLACK_URL GH_TOKEN
 
 log "Concluído"
 cat <<EOF
   O External Secrets passa a sincronizar estes valores em até 1 minuto.
   Para forçar agora:
     kubectl --context $CONTEXT annotate externalsecret --all -A force-sync=\$(date +%s) --overwrite
+
+  Grafana (usuário admin):
+    kubectl --context $CONTEXT -n observability port-forward svc/grafana 3000:80
+    senha: kubectl --context $CONTEXT -n observability get secret grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
 
   Interface do OpenBao:
     kubectl --context $CONTEXT -n $NAMESPACE port-forward svc/openbao 8200:8200

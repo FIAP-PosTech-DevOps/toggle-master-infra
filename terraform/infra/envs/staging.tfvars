@@ -19,7 +19,7 @@ cluster_admin_principal_arns = ["arn:aws:iam::413816840261:user/admin-cli"]
 # Espelho de production em tamanho, para a validação da release valer. A
 # redundância (NAT por AZ, RDS Multi-AZ, Redis com réplica) fica só em
 # production: em staging ela dobraria o custo sem mudar o teste da aplicação.
-node_desired_size   = 2
+node_desired_size   = 3 # Fase 4: +1 nó para a stack de observabilidade
 deletion_protection = false
 
 # DynamoDB tem nome por região, e staging divide a região com production
