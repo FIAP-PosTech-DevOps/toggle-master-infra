@@ -23,8 +23,9 @@
 #   - Environment "self-healing" SEM revisores obrigatórios (a automação não
 #     pode esperar alguém aprovar de madrugada);
 #   - variável de repositório AWS_ACCOUNT_ID (já existe, usada pelo terraform.yml);
-#   - opcional: secret SLACK_WEBHOOK_URL no Environment, para o relatório
-#     do que foi feito chegar ao mesmo canal do alerta.
+#   - opcional: secrets SLACK_WEBHOOK_URL e/ou DISCORD_WEBHOOK_URL no
+#     Environment, para o relatório do que foi feito chegar ao mesmo canal do
+#     alerta. Sem eles o aviso é pulado; o restart acontece do mesmo jeito.
 name: self-healing
 
 on:
@@ -170,6 +171,7 @@ jobs:
           COOLDOWN_SKIP: ${{ steps.cooldown.outputs.skip }}
           ROLLOUT: ${{ steps.rollout.outcome }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
           if [[ "$CHECK_SKIP" == "true" ]]; then
             result="⏭️ Ignorado: $CHECK_REASON"
@@ -192,13 +194,21 @@ jobs:
             echo "| Resultado | $result |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # ChatOps: o resultado da automação no mesmo canal do alerta.
+          # ChatOps: o resultado da automação no mesmo canal do alerta. Slack e
+          # Discord são opcionais e independentes; falha no aviso não falha o job.
           if [[ -n "$SLACK_WEBHOOK_URL" ]]; then
             jq -n --arg t "🤖 *Self-healing* — ${IN_ALERT} (${IN_ENV})
           ${result}
           Execução: ${RUN_URL}" '{text: $t}' \
               | curl -sS -X POST -H 'Content-Type: application/json' --data @- "$SLACK_WEBHOOK_URL" >/dev/null \
               || echo "::warning::não foi possível avisar no Slack"
+          fi
+          if [[ -n "$DISCORD_WEBHOOK_URL" ]]; then
+            jq -n --arg t "🤖 **Self-healing** — ${IN_ALERT} (${IN_ENV})
+          ${result}
+          Execução: <${RUN_URL}>" '{content: $t}' \
+              | curl -sS -f -X POST -H 'Content-Type: application/json' --data @- "$DISCORD_WEBHOOK_URL" >/dev/null \
+              || echo "::warning::não foi possível avisar no Discord"
           fi
 
           [[ "$ROLLOUT" != "failure" ]]

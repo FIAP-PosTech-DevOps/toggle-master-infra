@@ -21,12 +21,18 @@
 #        secret/togglemaster/observability/grafana-admin  admin-user, admin-password
 #        secret/togglemaster/observability/alerting       PAGERDUTY_INTEGRATION_KEY,
 #                                                         SLACK_WEBHOOK_URL,
+#                                                         DISCORD_WEBHOOK_URL,
 #                                                         GITHUB_DISPATCH_TOKEN
 #      Os valores vêm de variáveis de ambiente com esses mesmos nomes (ver
 #      observability.env.example). Variável ausente = mantém o valor que já
-#      está no OpenBao; se ainda não houver nenhum, grava um marcador
-#      "nao-configurado" para a stack subir mesmo assim (só aquela integração
-#      fica sem funcionar). A senha do admin do Grafana é gerada uma vez.
+#      está no OpenBao; se ainda não houver nenhum, grava um marcador para a
+#      stack subir mesmo assim (só aquela integração fica sem funcionar). Para
+#      as URLs (Slack, Discord) o marcador tem formato de URL válida num
+#      domínio reservado (.invalid): o Grafana carrega os contact points e só
+#      aquele envio falha, em vez de recusar o arquivo inteiro e deixar sem
+#      notificação o PagerDuty e o self-healing. Slack e Discord são
+#      independentes: o grupo pode usar um, outro ou os dois. A senha do admin
+#      do Grafana é gerada uma vez.
 #
 # REDIS_URL não é segredo, mas o endpoint do ElastiCache muda a cada vez que
 # o ambiente é recriado; guardá-lo aqui evita editar o repositório GitOps a
@@ -265,20 +271,25 @@ log "Gravando segredos de observabilidade em $KV_PREFIX/observability/"
 
 PLACEHOLDER="nao-configurado"
 
-# Valor da variável de ambiente; senão o que já está no OpenBao; senão o marcador.
+# Valor da variável de ambiente; senão o que já está no OpenBao; senão o
+# marcador. Um marcador já gravado numa execução anterior conta como "não
+# configurado" e é trocado pelo marcador atual (o 3º argumento, se houver).
 obs_value() {
-  local var="$1" path="$2" current
+  local var="$1" path="$2" placeholder="${3:-$PLACEHOLDER}" current
   if [[ -n "${!var:-}" ]]; then
     printf '%s' "${!var}"
     return
   fi
   current="$(kv_field "$path" "$var")"
-  printf '%s' "${current:-$PLACEHOLDER}"
+  if [[ -z "$current" || "$current" == *"$PLACEHOLDER"* ]]; then
+    current="$placeholder"
+  fi
+  printf '%s' "$current"
 }
 
 obs_report() {
   local name="$1" value="$2"
-  if [[ "$value" == "$PLACEHOLDER" ]]; then
+  if [[ "$value" == *"$PLACEHOLDER"* ]]; then
     info "$name: NÃO configurada (marcador gravado)"
   else
     info "$name: ok"
@@ -300,15 +311,20 @@ kv_put observability/grafana-admin "$(jq -n --arg p "$GRAFANA_PASSWORD" \
   '{"admin-user": "admin", "admin-password": $p}')"
 
 PD_KEY="$(obs_value PAGERDUTY_INTEGRATION_KEY observability/alerting)"
-SLACK_URL="$(obs_value SLACK_WEBHOOK_URL observability/alerting)"
+SLACK_URL="$(obs_value SLACK_WEBHOOK_URL observability/alerting "https://$PLACEHOLDER.invalid/slack")"
+DISCORD_URL="$(obs_value DISCORD_WEBHOOK_URL observability/alerting "https://$PLACEHOLDER.invalid/discord")"
 GH_TOKEN="$(obs_value GITHUB_DISPATCH_TOKEN observability/alerting)"
-kv_put observability/alerting "$(jq -n --arg pd "$PD_KEY" --arg sl "$SLACK_URL" --arg gh "$GH_TOKEN" \
-  '{PAGERDUTY_INTEGRATION_KEY: $pd, SLACK_WEBHOOK_URL: $sl, GITHUB_DISPATCH_TOKEN: $gh}')"
+kv_put observability/alerting "$(jq -n --arg pd "$PD_KEY" --arg sl "$SLACK_URL" --arg dc "$DISCORD_URL" --arg gh "$GH_TOKEN" \
+  '{PAGERDUTY_INTEGRATION_KEY: $pd, SLACK_WEBHOOK_URL: $sl, DISCORD_WEBHOOK_URL: $dc, GITHUB_DISPATCH_TOKEN: $gh}')"
 obs_report PAGERDUTY_INTEGRATION_KEY "$PD_KEY"
 obs_report SLACK_WEBHOOK_URL "$SLACK_URL"
+obs_report DISCORD_WEBHOOK_URL "$DISCORD_URL"
 obs_report GITHUB_DISPATCH_TOKEN "$GH_TOKEN"
+if [[ "$SLACK_URL" == *"$PLACEHOLDER"* && "$DISCORD_URL" == *"$PLACEHOLDER"* ]]; then
+  info "atenção: nem Slack nem Discord configurados — os alertas só chegam ao PagerDuty"
+fi
 
-unset MASTER_KEY SERVICE_API_KEY BAO_TOKEN_VALUE NR_KEY GRAFANA_PASSWORD PD_KEY SLACK_URL GH_TOKEN
+unset MASTER_KEY SERVICE_API_KEY BAO_TOKEN_VALUE NR_KEY GRAFANA_PASSWORD PD_KEY SLACK_URL DISCORD_URL GH_TOKEN
 
 log "Concluído"
 cat <<EOF

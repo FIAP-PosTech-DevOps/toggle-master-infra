@@ -2,7 +2,7 @@
 
 > **Problema do enunciado:** o `evaluation-service` falhou em silêncio, o HPA escalou para compensar, a equipe levou 6 h para saber e mais 4 h para achar a causa nos logs espalhados.
 >
-> **O que esta fase entrega:** se um serviço fica lento, o **trace** mostra onde; se dá erro, os **logs** estão centralizados e ligados ao trace; se um limite é ultrapassado, o **PagerDuty** acorda o plantão, o **Slack** recebe o detalhe, e o próprio sistema **tenta se curar** antes de alguém abrir o notebook.
+> **O que esta fase entrega:** se um serviço fica lento, o **trace** mostra onde; se dá erro, os **logs** estão centralizados e ligados ao trace; se um limite é ultrapassado, o **PagerDuty** acorda o plantão, o **Slack** e/ou o **Discord** recebem o detalhe, e o próprio sistema **tenta se curar** antes de alguém abrir o notebook.
 
 ## 1. Arquitetura
 
@@ -26,7 +26,7 @@ flowchart LR
 
   NR[New Relic<br/>APM, traces, Service Map]
   PD[PagerDuty]
-  SL[Slack]
+  SL[Slack / Discord]
   GH[GitHub Actions<br/>self-healing.yml]
 
   E & F & T & A & AN -- OTLP traces+métricas --> GW
@@ -55,8 +55,8 @@ flowchart LR
 - **Métricas RED derivadas de traces (`spanmetrics`)**: mesma métrica, mesmos rótulos, para Go e Python, sem escrever contador à mão. É a fonte do painel de taxa de requisições e do alerta de 5xx.
 - **Propagação W3C pela fila SQS:** o `traceparent` vai nos `MessageAttributes` (evaluation, `sqs.go`) e é extraído no consumidor (analytics, `app.py`). Sem isso, o analytics apareceria solto no Service Map.
 - **Logs ligados a traces:** toda linha de log de requisição traz `trace_id=… span_id=…`; o gateway converte isso nos campos TraceId/SpanId do OTLP. Do trace no New Relic se chega ao log no Loki, e vice-versa.
-- **Um único motor de alertas (Grafana)**, sem Alertmanager: regra, roteamento, PagerDuty, Slack e webhook num lugar, tudo como código.
-- **Alert fatigue:** só sintoma que afeta cliente (`severity=critical`) vira página; latência é `warning` e vai só para o Slack; agrupamento por alerta+serviço e repetição a cada 4 h.
+- **Um único motor de alertas (Grafana)**, sem Alertmanager: regra, roteamento, PagerDuty, Slack, Discord e webhook num lugar, tudo como código.
+- **Alert fatigue:** só sintoma que afeta cliente (`severity=critical`) vira página; latência é `warning` e vai só para o Slack/Discord; agrupamento por alerta+serviço e repetição a cada 4 h.
 - **Self-healing com guarda-corpos:** só para regras marcadas `self_healing=enabled`; lista fechada de alvos; cooldown de 10 min (não entra em laço); RBAC que só permite `get/patch` no Deployment do serviço; credencial temporária via OIDC.
 
 ## 2. O que mudou em cada repositório
@@ -82,13 +82,23 @@ flowchart LR
 2. *Services* → **New Service** `togglemaster` → em *Integrations*, adicione **Events API V2** → copie a *Integration Key* → `PAGERDUTY_INTEGRATION_KEY`.
 3. Garanta que o seu usuário está na *escalation policy* do serviço (para o incidente aparecer como "Triggered" e chegar no app/e-mail).
 
-### Slack (ChatOps)
+### ChatOps: Slack, Discord ou os dois
+O desafio aceita qualquer um dos dois. Os alertas vão para todos os que estiverem configurados; o que ficar vazio no `observability.env` é ignorado (só aquele envio falha, sem afetar PagerDuty nem self-healing).
+
+**Slack**
 1. Crie um canal, ex. `#togglemaster-alertas`.
 2. Crie um app em api.slack.com/apps → *Incoming Webhooks* → **Activate** → *Add New Webhook to Workspace* → escolha o canal → copie a URL → `SLACK_WEBHOOK_URL`.
 
+**Discord**
+1. Num servidor do grupo, passe o mouse no canal → engrenagem → **Integrações** → **Webhooks** → **Novo webhook**.
+2. **Copiar URL do webhook** (`https://discord.com/api/webhooks/...`) → `DISCORD_WEBHOOK_URL`.
+3. Teste antes de subir o cluster: `curl -X POST -H 'Content-Type: application/json' -d '{"content":"teste"}' "$DISCORD_WEBHOOK_URL"` deve devolver vazio (HTTP 204) e a mensagem aparece no canal.
+
+Trate as duas URLs como senha: quem tem a URL publica no canal. Elas ficam só no `observability.env` (fora do Git) e no OpenBao.
+
 ### GitHub (self-healing)
 1. **Token para o Grafana disparar o workflow:** *Settings → Developer settings → Fine-grained tokens* → repositório **somente** `toggle-master-infra` → permissão **Contents: Read and write** (é o que o `repository_dispatch` exige) → `GITHUB_DISPATCH_TOKEN`. A organização pode exigir aprovação do token.
-2. No `toggle-master-infra`: *Settings → Environments* → **New environment** `self-healing`, **sem** revisores obrigatórios. Dentro dele, opcionalmente, o secret `SLACK_WEBHOOK_URL` (o workflow posta o resultado no canal).
+2. No `toggle-master-infra`: *Settings → Environments* → **New environment** `self-healing`, **sem** revisores obrigatórios. Dentro dele, opcionalmente, os secrets `SLACK_WEBHOOK_URL` e/ou `DISCORD_WEBHOOK_URL` (o workflow posta o resultado do restart no canal).
 
 ## 4. Subir tudo (ordem importa)
 
@@ -144,7 +154,7 @@ No New Relic: *APM & Services* deve listar os 5 serviços em 1–2 min; *Service
 | 2:00–5:00 | **Visão geral** | `kubectl get nodes` (3 nós do Terraform); ArgoCD com as Applications dos serviços **e** da observabilidade Synced/Healthy; `kubectl -n observability get pods` |
 | 5:00–10:00 | **Métricas, logs e OTel** | Dashboard: recursos do cluster, req/s por serviço, 5xx, p95, logs ao vivo. Loki no Explore: `{k8s_namespace_name="evaluation-service"} \|= "trace_id="`. Mostrar `observability/values/otel-gateway.yaml`: pipelines traces → New Relic + spanmetrics; métricas → Prometheus; logs → Loki |
 | 10:00–14:00 | **APM e tracing** | New Relic → Service Map com os 5 serviços. Fazer um `curl .../evaluate?...&flag_name=<flag nova>` e abrir o trace: evaluation → Redis → flag-service → auth → PostgreSQL, targeting → auth, envio SQS → processamento no analytics → DynamoDB. Copiar o `trace_id` e achar os logs dele no Loki |
-| 14:00–22:00 | **Incidente e self-healing** | Terminal 1: `demo-fase4.sh develop trafego 900`. Terminal 2: `demo-fase4.sh develop acompanhar`. Terminal 3: `demo-fase4.sh develop chaos on`. Mostrar: painel de 5xx subindo → regra **Firing** em Alerting → incidente **Triggered** no PagerDuty → mensagem no Slack → run do **self-healing** no GitHub Actions (passo 6 e 7) → pod novo no terminal 2 → 5xx voltando a zero → alerta **Normal** → `chaos status` = `false` (estado limpo pelo restart) |
+| 14:00–22:00 | **Incidente e self-healing** | Terminal 1: `demo-fase4.sh develop trafego 900`. Terminal 2: `demo-fase4.sh develop acompanhar`. Terminal 3: `demo-fase4.sh develop chaos on`. Mostrar: painel de 5xx subindo → regra **Firing** em Alerting → incidente **Triggered** no PagerDuty → mensagem no Slack/Discord → run do **self-healing** no GitHub Actions (passo 6 e 7) → pod novo no terminal 2 → 5xx voltando a zero → alerta **Normal** → `chaos status` = `false` (estado limpo pelo restart) |
 | 22:00–25:00 | Fechamento | Justificativas (seção 7), guarda-corpos do self-healing, o que faria em produção |
 
 > Dica: ensaie o bloco do incidente uma vez antes de gravar. Do `chaos on` até o pod novo leva ~2–4 min (1 min de `for` da regra + avaliação de 30 s + agrupamento + runner do Actions).
@@ -154,7 +164,7 @@ No New Relic: *APM & Services* deve listar os 5 serviços em 1–2 min; *Service
 - [ ] Print do dashboard do Grafana com os três blocos (cluster, RED, logs)
 - [ ] Print de um trace distribuído no New Relic (cascata com os 5 serviços)
 - [ ] Print do Service Map do New Relic
-- [ ] Print da mensagem no Slack **e** do incidente no PagerDuty
+- [ ] Print da mensagem no Slack ou no Discord (`[FIRING]` e `[RESOLVED]`) **e** do incidente no PagerDuty
 - [ ] Print do run do workflow `self-healing` (resumo + passos 6 e 7) e do terminal com o pod reiniciando
 - [ ] Print da regra em *Firing* no Grafana
 - [ ] Nomes, RMs, usernames; links do repositório e do vídeo
@@ -176,6 +186,7 @@ No New Relic: *APM & Services* deve listar os 5 serviços em 1–2 min; *Service
 | New Relic vazio, log do gateway com `403` | Chave errada (precisa ser **INGEST - LICENSE**) ou conta EU | Corrija o `observability.env` e rode o bootstrap; conta EU: troque o endpoint em `otel-gateway.yaml` |
 | Painel de req/s vazio | Sem tráfego ou imagens antigas (sem OTel) | `demo-fase4.sh trafego`; confira a tag das imagens nos overlays |
 | analytics solto no Service Map | Imagem antiga do evaluation ou do analytics | As duas pontas precisam da versão da Fase 4 (inject e extract) |
+| Alerta dispara, mas não chega mensagem no Slack/Discord | URL não configurada (marcador `https://nao-configurado.invalid/...` no OpenBao) ou errada | Grafana → *Alerting → Contact points*: o contact point mostra o último erro de envio. Corrija o `observability.env` e rode o `openbao-bootstrap.sh` de novo; o Secret é atualizado em até 1 min |
 | Alerta dispara mas o workflow não roda | Token sem `Contents: write`, ou sem aprovação da org | Teste: `curl -X POST -H "Authorization: Bearer $TOKEN" https://api.github.com/repos/FIAP-PosTech-DevOps/toggle-master-infra/dispatches -d '{"event_type":"self-healing","client_payload":{"status":"firing","environment":"develop","namespace":"auth-service","deployment":"auth-service","action":"rollout-restart"}}'` deve devolver `204` |
 | Workflow falha no passo 2 | Role inexistente ou Environment com outro nome | `terraform/tf.sh global apply`; Environment deve se chamar exatamente `self-healing` |
 | Workflow falha no passo 6 com `forbidden` | Access Entry ou RBAC | `terraform/tf.sh infra develop apply` (Access Entry); confira `kubectl -n auth-service get role,rolebinding self-healing` |
