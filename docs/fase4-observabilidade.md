@@ -25,8 +25,8 @@ flowchart LR
   end
 
   NR[New Relic<br/>APM, traces, Service Map]
-  PD[PagerDuty]
-  SL[Slack / Discord]
+  PD[PagerDuty<br/>plantão: dono + escalonamento]
+  SL[Slack / Discord<br/>canal do time]
   GH[GitHub Actions<br/>self-healing.yml]
 
   E & F & T & A & AN -- OTLP traces+métricas --> GW
@@ -35,7 +35,8 @@ flowchart LR
   GW -- spanmetrics + métricas --> P
   GW -- logs --> L
   P & L --> G
-  G -- alerta critical --> PD & SL
+  G -- "critical: acorda o plantão" --> PD
+  G -- "critical + warning: contexto para o time" --> SL
   G -- self_healing=enabled --> GH
   GH -- kubectl rollout restart --> A
 ```
@@ -56,6 +57,7 @@ flowchart LR
 - **Propagação W3C pela fila SQS:** o `traceparent` vai nos `MessageAttributes` (evaluation, `sqs.go`) e é extraído no consumidor (analytics, `app.py`). Sem isso, o analytics apareceria solto no Service Map.
 - **Logs ligados a traces:** toda linha de log de requisição traz `trace_id=… span_id=…`; o gateway converte isso nos campos TraceId/SpanId do OTLP. Do trace no New Relic se chega ao log no Loki, e vice-versa.
 - **Um único motor de alertas (Grafana)**, sem Alertmanager: regra, roteamento, PagerDuty, Slack, Discord e webhook num lugar, tudo como código.
+- **Paging separado de notificação:** o alerta crítico vai para o PagerDuty **e** para o canal, mas cada um tem um papel. O PagerDuty garante **dono e tempo de resposta**: acorda **uma** pessoa (app, ligação, SMS), exige *acknowledge* e escala se ninguém responder. O Slack/Discord dá **visibilidade ao time**: o detalhe do alerta (taxa de erro, runbook, aviso do self-healing) e o lugar onde o time conversa durante o incidente. Sem o PagerDuty, o alerta das 3h fica no canal sem ninguém ver; sem o canal, só o plantonista sabe do incidente. Alternativa avaliada: o Grafana mandar só para o PagerDuty e o PagerDuty repassar ao canal pela integração dele (um ponto de envio só); ficamos com o envio direto do Grafana porque a mensagem sai mais detalhada e não depende de integração extra no plano gratuito.
 - **Alert fatigue:** só sintoma que afeta cliente (`severity=critical`) vira página; latência é `warning` e vai só para o Slack/Discord; agrupamento por alerta+serviço e repetição a cada 4 h.
 - **Self-healing com guarda-corpos:** só para regras marcadas `self_healing=enabled`; lista fechada de alvos; cooldown de 10 min (não entra em laço); RBAC que só permite `get/patch` no Deployment do serviço; credencial temporária via OIDC.
 
